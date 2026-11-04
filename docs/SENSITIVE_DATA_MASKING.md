@@ -1,8 +1,18 @@
-# Sensitive Data Masking in FirstResponder
+~~~~# Sensitive Data Masking
 
 ## Overview
 
-The `FirstResponderDecoratingFunction` now includes comprehensive sensitive data masking capabilities to prevent logging of sensitive information such as passwords, credit cards, SSNs, and other confidential data.
+Masking spans **two logging surfaces**, and they share one policy (`SensitiveFieldConfig`):
+
+1. **Request body fields** — `FirstResponderDecoratingFunction` masks sensitive field values in
+   `POST`/`PUT`/`PATCH` payloads (form-url-encoded, JSON, plain text, multipart) at TRACE.
+2. **HTTP header values** — `Server.accessLogWriter` writes the whole request/response header map on
+   every request (including `GET`), so `cookie`, `set-cookie`, `authorization` and
+   `proxy-authorization` values are masked there. See §4 below.
+
+The goal in both cases is the same: prevent logging of passwords, tokens, session identifiers and other
+confidential data, while keeping the logs useful as an audit trail.
+
 
 ## Features
 
@@ -35,6 +45,45 @@ Uses case-insensitive substring matching to identify sensitive fields:
 "creditcard", "credit_card", "cardnumber", "card_number", "cvv", "cvc"
 "pin", "auth", "authorization"
 ```
+
+### 4. **Access-Log Header Masking**
+
+The masking above covers request **body** fields (`POST`/`PUT`/`PATCH`, at TRACE). The **access log** is a
+second, separate surface: `Server.accessLogWriter` writes the whole request and response header map on
+every request — including `GET` — so it needs its own policy, and it now shares this one.
+
+```scala
+// SensitiveFieldConfig, default
+sensitiveHeaderNames: Set[String] = Set(
+  "cookie", "set-cookie", "authorization", "proxy-authorization"
+)
+```
+
+Header names are matched **exactly** and case-insensitively — not as a substring, unlike
+`sensitiveFieldNames`. A header name is a fixed token, so `cookie` must not mask a `cookie-policy`
+header, and `authorization` needs no wildcard to cover `Authorization`.
+
+The value is replaced with `maskValue` while the **name is preserved**, which is the useful half of the
+audit trail:
+
+```
+// before — a replayable session in the log
+cookie=tz=Asia/Seoul; APP_CSRF_TOKEN=pOkgJFER…; APP_SESSION=+DYT6yOH21TA…
+
+// after — presence is still visible, the credential is not
+cookie=***REDACTED***, user-agent=Mozilla/5.0 …, accept-language=en-US
+```
+
+Per application, narrow or empty the set — `[]` logs headers raw and is for a throwaway debug environment
+only:
+
+```hocon
+app.accessLogger.sensitiveHeaders = ["cookie"]
+```
+
+The renderer is `FirstResponderDecoratingFunction.maskHeaders(headers, config)`;
+`AccessLogHeaderMaskingSuite` pins the behaviour (values absent, names present, exact matching, escape
+hatch).
 
 ## Usage
 

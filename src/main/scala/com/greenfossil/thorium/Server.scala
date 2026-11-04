@@ -18,6 +18,7 @@ package com.greenfossil.thorium
 
 import com.greenfossil.commons.json.{JsObject, Json}
 import com.greenfossil.thorium.decorators.*
+import com.greenfossil.thorium.decorators.FirstResponderDecoratingFunction.SensitiveFieldConfig
 import com.linecorp.armeria.common.*
 import com.linecorp.armeria.common.logging.RequestLog
 import com.linecorp.armeria.server.annotation.{ExceptionHandlerFunction, RequestConverterFunction, ResponseConverterFunction}
@@ -325,6 +326,32 @@ case class Server(server: AServer,
 
     sb.build
 
+  /**
+   * The masking policy for the access log.
+   *
+   * The access log writes the request and response header maps on every request. An unfiltered dump
+   * puts `cookie` (the signed `APP_SESSION` and the `APP_CSRF_TOKEN`) and any `authorization` /
+   * `set-cookie` value into whatever sink is attached — in clear text, at INFO. Logs are read far more
+   * widely than the request stream itself (files, consoles, SIEM, support tickets, backups), so a
+   * session identifier in a log is a credential leak, not an audit record.
+   *
+   * The header list is the one in [[SensitiveFieldConfig]], shared with the body masking in
+   * `FirstResponderDecoratingFunction`, and can be overridden per application:
+   *
+   * {{{
+   * app.accessLogger.sensitiveHeaders = []          # log headers raw (throwaway debug env only)
+   * app.accessLogger.sensitiveHeaders = ["cookie"]  # narrow it
+   * }}}
+   */
+  private lazy val accessLogSensitiveConfig: SensitiveFieldConfig =
+    val defaults = SensitiveFieldConfig()
+    scala.util.Try(configuration.config.getStringList("app.accessLogger.sensitiveHeaders")).toOption
+      .map { names =>
+        import scala.jdk.CollectionConverters.*
+        defaults.copy(sensitiveHeaderNames = names.asScala.toSet)
+      }
+      .getOrElse(defaults)
+
   private def accessLogWriter(requestLog: RequestLog): Unit =
     val serviceRequestContext = requestLog.context().asInstanceOf[ServiceRequestContext]
     val proxiedAddresses = serviceRequestContext.proxiedAddresses()
@@ -349,11 +376,13 @@ case class Server(server: AServer,
     )
 
     val requestJson: JsObject = defaultJson() ++
-      Json.obj("headers" -> requestLog.requestHeaders().toString) ++ configObjectToJson(requestObject)
+      Json.obj("headers" -> FirstResponderDecoratingFunction.maskHeaders(requestLog.requestHeaders(), accessLogSensitiveConfig)) ++
+      configObjectToJson(requestObject)
     AccessLogWriter.custom(Json.obj("request" -> requestJson).toString).log(requestLog)
 
     val responseJson: JsObject = defaultJson() ++
-      Json.obj("headers" -> requestLog.responseHeaders().toString) ++ configObjectToJson(responseObject)
+      Json.obj("headers" -> FirstResponderDecoratingFunction.maskHeaders(requestLog.responseHeaders(), accessLogSensitiveConfig)) ++
+      configObjectToJson(responseObject)
     AccessLogWriter.custom(Json.obj("response" -> responseJson).toString).log(requestLog)
 
   def serverBuilderSetup(setupFn: ServerBuilder => Unit): Server =

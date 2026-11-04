@@ -19,7 +19,7 @@ package com.greenfossil.thorium.decorators
 import com.greenfossil.thorium.*
 import com.greenfossil.thorium.decorators.FirstResponderDecoratingFunction.SensitiveFieldConfig
 import com.linecorp.armeria.common.multipart.Multipart
-import com.linecorp.armeria.common.{Cookie, HttpRequest, HttpResponse, MediaType}
+import com.linecorp.armeria.common.{Cookie, HttpRequest, HttpResponse, HttpHeaders, MediaType}
 import com.linecorp.armeria.server.{DecoratingHttpServiceFunction, HttpService, ServiceRequestContext}
 import org.slf4j.LoggerFactory
 
@@ -64,8 +64,44 @@ object FirstResponderDecoratingFunction {
                                      "email" -> (3, 4),
                                      "phone" -> (3, 2),
                                      "mobile" -> (3, 2)
+                                   ),
+
+                                   /**
+                                    * HTTP header names whose VALUES are credential material and must never be
+                                    * written to a log. Matched case-insensitively and EXACTLY (not as a
+                                    * substring, unlike [[sensitiveFieldNames]]): a header name is a fixed
+                                    * token, so `cookie` must not mask a `cookie-policy` header, and
+                                    * `authorization` needs no wildcard to cover `Authorization`.
+                                    *
+                                    * The access log (`Server.accessLogWriter`) dumps the whole request and
+                                    * response header map, so `cookie` there is the signed `APP_SESSION` and
+                                    * `APP_CSRF_TOKEN` — possession of which is authentication. Presence stays
+                                    * visible (`cookie=***REDACTED***`), so "did the browser send it?" is still
+                                    * answerable; only the replayable value is withheld.
+                                    */
+                                   sensitiveHeaderNames: Set[String] = Set(
+                                     "cookie", "set-cookie", "authorization", "proxy-authorization"
                                    )
                                  )
+
+  /**
+   * Renders a header map for logging, with the VALUES of [[SensitiveFieldConfig.sensitiveHeaderNames]]
+   * replaced by `maskValue`. The header's presence is preserved, so a log still answers "was a cookie
+   * sent on this request?" while never containing a replayable credential.
+   *
+   * This lives beside the body masking deliberately: `Server.accessLogWriter` and
+   * [[dumpFormDataBody]] share ONE [[SensitiveFieldConfig]], so an application describes what is
+   * sensitive in one place instead of per logging surface.
+   */
+  def maskHeaders(headers: HttpHeaders, config: SensitiveFieldConfig = SensitiveFieldConfig()): String =
+    import scala.jdk.CollectionConverters.*
+    headers.asScala
+      .map { entry =>
+        val name = entry.getKey.toString
+        if config.sensitiveHeaderNames.exists(_.equalsIgnoreCase(name)) then s"$name=${config.maskValue}"
+        else s"$name=${entry.getValue}"
+      }
+      .mkString(", ")
 
   /**
    * Masks sensitive field values based on configuration
