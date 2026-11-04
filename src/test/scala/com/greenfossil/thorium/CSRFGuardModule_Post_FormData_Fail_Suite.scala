@@ -25,8 +25,7 @@ import java.time.Duration
 @IgnoreSuite
 class CSRFGuardModule_Post_FormData_Fail_Suite extends munit.FunSuite:
 
-  //Important - allow content-length to be sent in the headers
-  System.setProperty("jdk.httpclient.allowRestrictedHeaders", "content-length")
+  // content-length is sent explicitly below; the JVM property that allows it is set once in build.sbt.
 
   test("SameOrigin POST /csrf/email/change"):
     doPost(identity)

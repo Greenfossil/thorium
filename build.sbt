@@ -33,9 +33,19 @@ lazy val thorium = project
     )
   )
 
-//This is required for testcases that submits header content-length explicitly
-javacOptions += "-Djdk.httpclient.allowRestrictedHeaders=content-length"
-Test / javaOptions += "-Djdk.httpclient.allowRestrictedHeaders=content-length"
+// `jdk.httpclient.allowRestrictedHeaders` is read EXACTLY ONCE — in the static initializer of
+// jdk.internal.net.http.common.Utils. It therefore has to be set before ANY test touches HttpClient,
+// and neither of the two obvious ways does that here:
+//   * `javacOptions += "-D…"` is inert: javac does not read JVM system properties.
+//   * `Test / javaOptions += "-D…"` is inert too: javaOptions apply only when forking, and this build
+//     runs tests in-process.
+// Setting it from a suite's class body loses a race instead: with suites running concurrently in one
+// JVM, any of the ~10 HttpClient-using suites may initialise Utils first, and every later
+// setProperty is ignored — which surfaced as `IllegalArgumentException: restricted header name:
+// "content-length"` in CSRFGuardModule_FormData_Isolation_Suite. `Tests.Setup` runs once, in the test
+// JVM, before suites are scheduled, so ordering no longer matters.
+Test / testOptions += Tests.Setup(() =>
+  System.setProperty("jdk.httpclient.allowRestrictedHeaders", "content-length"))
 
 //https://www.scala-sbt.org/1.x/docs/Publishing.html
 ThisBuild / versionScheme := Some("early-semver")

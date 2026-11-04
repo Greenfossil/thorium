@@ -46,6 +46,25 @@ leak rather than an audit record.
   masked.
 - Body/field masking (`maskBody`, `maskFormData`, `maskJsonData`, multipart) is untouched.
 
+### Fixed
+
+- **CI test-isolation failure: `IllegalArgumentException: restricted header name: "content-length"`**
+  in `CSRFGuardModule_FormData_Isolation_Suite` (both tests). `jdk.httpclient.allowRestrictedHeaders` is
+  read **exactly once**, in the static initializer of `jdk.internal.net.http.common.Utils`, so it must be
+  set before any code touches `HttpClient`. The build tried twice and both attempts were inert —
+  `javacOptions += "-D…"` (javac never reads JVM system properties) and `Test / javaOptions += "-D…"`
+  (applies only when forking, and this build runs tests in-process) — so three suites set it from their
+  **class body** instead, which loses a race: with suites running concurrently in one JVM, any of the
+  ~10 `HttpClient`-using suites can initialise `Utils` first, and every later `setProperty` is ignored.
+  Replaced with `Test / testOptions += Tests.Setup(...)`, which runs once in the test JVM before suites
+  are scheduled; the three duplicated `System.setProperty` lines are removed.
+  Verified: **3 consecutive full-suite runs, 308 passed, 0 failed, 0 restricted-header exceptions** —
+  with no `-D` on the command line, so the fix carries itself.
+  (Surfaced by the sbt 1.13.1 bump: 4 runs green before the bump, 3 failures in 8 runs after it.)
+- Note for anyone copying the test pattern: `HttpClient` computes `Content-Length` for a body of known
+  length, so main code should never set that header by hand — a production JVM will not have the
+  property and will throw.
+
 ### Notes
 
 - Bumped to **`0.11.4-RC1`**; not published. A release candidate, not a release.

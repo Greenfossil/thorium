@@ -24,7 +24,8 @@ import java.time.Duration
 
 class CSRFGuardModule_FormData_Isolation_Suite extends munit.FunSuite:
 
-  System.setProperty("jdk.httpclient.allowRestrictedHeaders", "content-length")
+  // `jdk.httpclient.allowRestrictedHeaders` is set once, in build.sbt (Tests.Setup), before any
+  // suite runs — setting it here would lose the race with other HttpClient suites.
 
   private val bypassConfig = PreAuthVerificationBypassConfiguration(
     enabled = true,
