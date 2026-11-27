@@ -309,6 +309,9 @@ case class Server(server: AServer,
     routeFnList.foreach(_.apply(sb.route()))
     sb.annotatedServiceExtensions(allRequestConverters, allResponseConverters, allExceptionHandlers)
     errorHandlerOpt.foreach{ handler => sb.errorHandler(handler.orElse(ServerErrorHandler.ofDefault()))}
+    // Ordered after any application handler and before Armeria's default: it adds the `Allow`
+    // header RFC 9110 requires to a 405 and delegates every other status untouched.
+    sb.errorHandler(MethodNotAllowedHandler)
     serverBuilderSetupFn.foreach(_.apply(sb))
     docServiceOpt.foreach((name, docsService) => sb.serviceUnder(name, docsService))
     //Setup request & response logging

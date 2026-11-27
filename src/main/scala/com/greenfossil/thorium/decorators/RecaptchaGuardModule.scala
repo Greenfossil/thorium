@@ -36,7 +36,11 @@ class RecaptchaGuardModule(pathVerifyPredicate: (String, ServiceRequestContext) 
 
   protected val logger = LoggerFactory.getLogger("com.greenfossil.thorium.recaptcha")
   override def isSafe(delegate: HttpService, ctx: ServiceRequestContext, req: HttpRequest): CompletableFuture[Boolean] =
-    if HttpMethod.GET.equals(req.method) || !pathVerifyPredicate(ctx.path(), ctx) then CompletableFuture.completedFuture(true)
+    // Safe, read-only methods are never challenged. QUERY carries a payload, but it is a read —
+    // the same contract as GET — so it is exempt for the same reason GET is, not because it looks
+    // like POST. This is a safety rule, which is why it is not expressed as `carriesFormBody`.
+    val isReadOnly = HttpMethod.GET.equals(req.method) || HttpMethod.QUERY.equals(req.method)
+    if isReadOnly || !pathVerifyPredicate(ctx.path(), ctx) then CompletableFuture.completedFuture(true)
     else
       val config = ctx.attr(RequestAttrs.Config)
       val recaptchaSecretKey = config.httpConfiguration.recaptchaConfig.secretKey

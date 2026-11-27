@@ -5,6 +5,69 @@ versions track `version :=` in `build.sbt`.
 
 ## [0.11.4-RC1] — 2026-11-04
 
+### 2026-11-27 — QUERY: one body decoder, two contracts
+
+#### Added
+
+- **`carriesFormBody(m: HttpMethod)`** (`private[thorium]`, in `FormUrlEncoded.scala`) — one named
+  predicate, `POST | PUT | PATCH | QUERY`, that answers **only** "does this method carry an
+  `application/x-www-form-urlencoded` payload in its body?". It says nothing about safety,
+  idempotency, caching or CSRF; sharing the body *decoder* is not sharing the *contract*. It is now
+  the single source of truth for the two places that used to answer the question separately.
+- **`MethodNotAllowedHandler`** — adds the `Allow` header RFC 9110 §15.5.6 requires to a `405`.
+  Armeria 1.42 defers a bare `HttpStatusException(METHOD_NOT_ALLOWED)` from `FallbackService` and the
+  matched route methods are gone by then, so the header is rebuilt by asking Armeria's own router
+  (`VirtualHost.findServiceConfig` once per known method against the same routing context). It
+  renders through Armeria's default handler — status, body and content-type are unchanged — and
+  returns `null` for every other status, so nothing else is affected.
+- **`QueryMethodSuite`** (12 cases, dedicated port 8091) — QUERY binds a form body and the handler
+  sees `HttpMethod.QUERY`; the same fields in the URI via GET give a byte-identical response; PUT and
+  PATCH bind the same body; missing `Content-Type` is a 400 and a rejected one a 415; `POST` to a
+  QUERY-only route is a 405 with `Allow: QUERY`; CSRF rejects POST without a token and accepts QUERY
+  without one; Recaptcha challenges POST and bypasses QUERY.
+
+#### Fixed
+
+- **`FormUrlEncodedRequestConverterFunction` accepted `POST` only.** A `PUT`/`PATCH` annotated
+  service taking a `FormUrlEndcoded` parameter fell through the converter and answered `400` even
+  though `Extensions.bindFromRequest` was perfectly capable of reading its body. Every method that
+  carries a form body now converts.
+- **`bindFromRequest` merged URI parameters for every method it did not name.** The list was
+  `POST | PUT | PATCH`; anything else — including `QUERY` — merged `request.queryParamsList` *after*
+  the body, so `?name=uri` silently overwrote a submitted `name=body`. The rule is now expressed by
+  the predicate: GET (and any other bodyless method) keeps the URI fallback; a body-carrying method
+  binds the body only.
+- **`RecaptchaGuardModule` challenged `QUERY`.** It is now exempt for the same reason `GET` is — it is
+  a safe, read-only method — not because it looks like `POST`. The check is written as safety, and is
+  deliberately not expressed as `carriesFormBody`.
+
+#### Why
+
+`QUERY`, standardised for exactly this purpose, carries a request body and is **safe and idempotent**.
+The temptation is to treat it as a `POST` that happens to be called something else: add it to the
+CSRF set for "symmetry", challenge it in Recaptcha, and register it against the `POST` route. Each of
+those borrows a contract that does not belong to it. A safe method must not be forced to present an
+anti-forgery token or a captcha, and a route registered for `QUERY` must not answer `POST` (or be
+reachable by one). What the two methods genuinely share is the parser that turns
+`a=1&b=2` into fields — nothing more.
+
+#### Not changed, on purpose
+
+- **The CSRF set.** `CSRFGuardModule.verificationRequiredMethods` is still
+  `POST, PUT, DELETE, PATCH`; `QUERY` is absent, and `QueryMethodSuite` pins the exemption so a later
+  "symmetry" edit fails the build.
+- **`POST` behaviour**, in the converter, the binder and both guard modules.
+
+#### Notes
+
+- **`0.11.4-RC1` is cut on 2026-11-27** — the first cut containing this change, together with the
+  access-log masking above. The artefact is staged locally (`sbt publish`, `publishTo` is the
+  `localStaging` file repository); Maven Central publication is the tag-triggered CI job
+  (`sbt clean publishSigned sonaUpload`). Signing needs the CI-held key, so until that job runs the
+  version is not resolvable from any repository.
+- No documentation or identifier makes `QUERY` a synonym for `POST`. The wording used is: *QUERY's
+  payload is decoded with the same form parser; its contract is safe and read-only.*
+
 ### Added
 
 - **Access-log credential-header masking.** `Server.accessLogWriter` writes the whole request and

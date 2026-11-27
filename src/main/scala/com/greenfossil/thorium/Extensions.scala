@@ -19,7 +19,7 @@ package com.greenfossil.thorium
 import com.greenfossil.commons.json.{JsObject, Json}
 import com.greenfossil.data.mapping.Mapping
 import com.linecorp.armeria.common.multipart.MultipartFile
-import com.linecorp.armeria.common.{Cookie, HttpMethod, MediaType}
+import com.linecorp.armeria.common.{Cookie, MediaType}
 import org.overviewproject.mime_types.MimeTypeDetector
 
 import java.io.InputStream
@@ -46,12 +46,10 @@ extension[A](field: Mapping[A])
         field.bind(request.asJson)
 
       case req =>
-        //QueryParams for POST,PUT,PATCH will be not be used for binding
+        //Every method that carries a form body binds from that body only: URI parameters may not
+        //overwrite a submitted field. GET (and any other bodyless method) keeps the URI fallback.
         val queryParams: List[(String, String)] =
-          request.method match {
-            case HttpMethod.POST | HttpMethod.PUT | HttpMethod.PATCH => Nil
-            case _ => request.queryParamsList
-          }
+          if carriesFormBody(request.method) then Nil else request.queryParamsList
         field.bind(req.asFormUrlEncoded ++ queryParams.groupMap(_._1)(_._2))
 end extension
 
