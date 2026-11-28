@@ -31,7 +31,14 @@ object FirstResponderDecoratingFunction {
 
   private val firstResponderLogger = LoggerFactory.getLogger("com.greenfossil.thorium.first-responder")
 
-  private val AcceptableMethods = List("POST", "PUT", "PATCH")
+  /**
+   * Methods whose body the first responder may dump, at TRACE, with configured fields masked.
+   *
+   * `QUERY` is here for the same reason as the others: it carries a body, so a trace that prints it
+   * must run it through the same masking. It is NOT here because it is "like POST" — safety, CSRF
+   * and Recaptcha treat QUERY as read-only; this list is only about where a body arrives.
+   */
+  private val AcceptableMethods = List("POST", "PUT", "PATCH", "QUERY")
 
   private val AcceptableMediaTypes = List(MediaType.FORM_DATA, MediaType.JSON, MediaType.PLAIN_TEXT).map(_.subtype())
 

@@ -308,6 +308,10 @@ case class Server(server: AServer,
     annotatedServices.foreach(sb.annotatedService)
     routeFnList.foreach(_.apply(sb.route()))
     sb.annotatedServiceExtensions(allRequestConverters, allResponseConverters, allExceptionHandlers)
+    // First in the chain: a QueryNotProcessable is a 422 signal the framework must not let an
+    // application handler (or Armeria's default 500) swallow. The chain stops at the first non-null
+    // answer, so it has to be ahead of both.
+    sb.errorHandler(QueryNotProcessableHandler)
     errorHandlerOpt.foreach{ handler => sb.errorHandler(handler.orElse(ServerErrorHandler.ofDefault()))}
     // Ordered after any application handler and before Armeria's default: it adds the `Allow`
     // header RFC 9110 requires to a 405 and delegates every other status untouched.
@@ -326,6 +330,12 @@ case class Server(server: AServer,
     }
     
     sb.routeDecorator().pathPrefix("/").build(FirstResponderDecoratingFunction(configuration))
+
+    // Armeria executes route decorators in reverse order of insertion, so this one — inserted last —
+    // is outermost: a QUERY it rejects never reaches the session setup, the body dump or any handler.
+    // QueryMethodSuite's ordering probe measures it: a decorator inserted before this one never sees
+    // the rejected request, and the handler's counter stays 0.
+    sb.routeDecorator().pathPrefix("/").build(QuerySemanticsDecoratingFunction())
 
     sb.build
 

@@ -5,6 +5,86 @@ versions track `version :=` in `build.sbt`.
 
 ## [0.11.4-RC1] — 2026-11-04
 
+### 2026-11-28 — QUERY: the content type is enforced, advertised, and a bad query is a 422
+
+A `QUERY` carries a body, so the media type of that body is part of the request. Three things were
+missing after the 2026-11-27 split: the framework enforced the type only on the annotated-service
+converter path (a plain `Action` route accepted anything, or nothing), no response told a client what
+a QUERY route accepts, and "well-formed but impossible" had no status between `400` and `500`.
+A fourth was a logging hole: the body dump did not run for `QUERY`, so a QUERY body was not masked.
+
+#### Added
+
+- **`QuerySemantics` + `QuerySemanticsDecoratingFunction`** (`decorators/QuerySemantics.scala`) — one
+  route decorator, installed for every route, that states the QUERY contract once:
+  - a QUERY with **no** `Content-Type` is `400`;
+  - a QUERY whose type is not accepted is `415`;
+  - the accepted set is the matched route's own `.consumes(...)`, or
+    `application/x-www-form-urlencoded` when it declares none;
+  - every response from a route that accepts QUERY carries `Accept-Query` with that set, set on the
+    request context so Armeria merges it into the final response (including error responses);
+  - it does nothing for `POST`/`PUT`/`PATCH` or for a request to the fallback route, so a QUERY to an
+    unknown path is still a `404`, never a `400`.
+  Because it is a route decorator it covers a plain `Action` route and an annotated service alike —
+  the converter path is no longer the only guard.
+- **`QueryNotProcessable`** (`QueryNotProcessable.scala`) and **`QueryNotProcessableHandler`** — a
+  handler that parses a well-formed query but cannot execute it (unknown table or field, unsupported
+  operator) throws `QueryNotProcessable("unknown table: orders")` and the framework answers
+  `422 Unprocessable Content` with the reason. The handler is installed **first** in the error-handler
+  chain (the chain stops at the first non-null answer), so an application handler that renders every
+  failure as a 500 cannot swallow it. Every other exception still renders through the application
+  handler and Armeria's default; a plain `RuntimeException` is still a `500`. A handler that controls
+  its own return value can keep using the existing `UnprocessableEntity(...)` result — both end at 422.
+- **`Accept-Query` on a `405`** — `MethodNotAllowedHandler` now also reports the QUERY route's accepted
+  media types, so `POST` to a QUERY-only route answers `Allow: QUERY` **and**
+  `Accept-Query: application/x-www-form-urlencoded`. `Allow` is unchanged and still exact.
+- **`QUERY` on the trace body-dump path** — `FirstResponderDecoratingFunction.dumpFormDataBody` dumps
+  and masks a QUERY body with the same `SensitiveFieldConfig` as a POST body. The list is about *where
+  a body arrives* only: CSRF and Recaptcha still treat QUERY as safe and read-only.
+
+#### Measured, not assumed
+
+- **`ctx.config().route()` inside a route decorator** gives the **matched** route when a service
+  matched (methods `[QUERY]`, consumes `[application/x-www-form-urlencoded]` as declared), and the
+  **fallback** catch-all (`isFallback() == true`, every method listed) when nothing matched — a
+  rejected media type, a wrong method or an unknown path. `QuerySemantics.isQueryRoute` therefore
+  requires `!route.isFallback()`; otherwise a QUERY to an unknown path would have been a 400 and every
+  404 would have advertised `accept-query`.
+- **Route decorators execute in reverse order of insertion.** A probe decorator installed before the
+  framework's own never sees a QUERY rejected by the guard (`QueryMethodSuite`, "decorator order: the
+  QUERY guard rejects before any inner decorator or handler runs"): the 400 wins, the handler counter
+  stays 0.
+
+#### What Armeria already did
+
+A route that declares `.consumes(...)` and receives a different media type never routes to that
+service: Armeria answers `415` through `FallbackService` before any service (and before this
+decorator, which then sees the fallback config). That rule is unchanged and was not re-implemented.
+What was added is for the cases Armeria cannot decide — a route with no `.consumes(...)` (the form
+default applies) and a missing `Content-Type` — plus `Accept-Query`, which Armeria does not emit.
+Consequence, stated rather than faked: a `415` raised at routing for a `.consumes(...)` mismatch
+carries no `Accept-Query`, because the matched route is no longer visible to the request context; the
+value would have to be guessed.
+
+#### Tests
+
+`QueryMethodSuite` grows from 12 to 23 cases (dedicated port 8091): the 400 and 415 on a **plain
+`Action`** route with the handler counter pinned at 0; the 415 Armeria owns for `.consumes(...)`; a
+JSON-accepting QUERY route proving the accepted set is read from *that* route; the 404-not-400 guard;
+the decorator-order probe; exact `Accept-Query` on a 200, on its own 400/415 and on the 405 with
+`Allow: QUERY`; `422` for a syntactically fine but impossible QUERY with a `500` control; and a
+TRACE-level dump proving a QUERY body's `password` is `***REDACTED***` and the secret never reaches
+the log, the same way a POST body is masked. Each new case was run against a build with its change
+removed and failed there. Full `sbt test`: **331 passed, 0 failed, 7 ignored** (the suite goes from 12
+to 23 cases; the rest of the suite is unchanged).
+
+#### Not changed, on purpose
+
+- **The CSRF set** stays `POST, PUT, DELETE, PATCH`; QUERY is a non-modifying method and stays out.
+- **Recaptcha** still bypasses GET and QUERY as read-only.
+- **POST, PUT and PATCH behaviour**, in the converter, the binder, the guards and the routes.
+- **The version.** `0.11.4-RC1` is the cut this work belongs to; nothing is published, tagged or pushed.
+
 ### 2026-11-27 — QUERY: one body decoder, two contracts
 
 #### Added

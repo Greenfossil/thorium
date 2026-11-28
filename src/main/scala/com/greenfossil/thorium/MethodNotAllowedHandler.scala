@@ -16,8 +16,9 @@
 
 package com.greenfossil.thorium
 
+import com.greenfossil.thorium.decorators.QuerySemantics
 import com.linecorp.armeria.common.*
-import com.linecorp.armeria.server.{ServerErrorHandler, ServiceConfig, ServiceRequestContext}
+import com.linecorp.armeria.server.{Route, ServerErrorHandler, ServiceConfig, ServiceRequestContext}
 
 import scala.jdk.CollectionConverters.*
 
@@ -34,9 +35,10 @@ import scala.jdk.CollectionConverters.*
  * The methods are recovered by asking Armeria's own router: `VirtualHost.findServiceConfig` is run
  * once per known method against the same routing context, so the answer is exactly the set the
  * server would dispatch. The response is then rendered by Armeria's default handler; only the
- * `Allow` header is added, so the status, body and content-type are unchanged. Everything other
- * than a 405 — and a 405 whose set cannot be determined — returns `null`, leaving any
- * application-supplied handler and every other status untouched.
+ * `Allow` header — plus `Accept-Query` when the resource answers `QUERY` — is added, so the status,
+ * body and content-type are unchanged. Everything other than a 405 — and a 405 whose set cannot be
+ * determined — returns `null`, leaving any application-supplied handler and every other status
+ * untouched.
  */
 object MethodNotAllowedHandler extends ServerErrorHandler:
 
@@ -50,35 +52,40 @@ object MethodNotAllowedHandler extends ServerErrorHandler:
                             cause: Throwable): AggregatedHttpResponse =
     if ctx == null || status != HttpStatus.METHOD_NOT_ALLOWED then null
     else
-      val allowed = allowedMethods(ctx, config)
-      if allowed.isEmpty then null
+      val routes = routesByMethod(ctx, config)
+      if routes.isEmpty then null
       else
         val rendered =
           ServerErrorHandler.ofDefault().renderStatus(ctx, config, headers, status, description, cause)
         if rendered == null then null
         else
+          val allowed = routes.keys.toSeq.sorted
           val withAllow = ResponseHeaders
             .builder(status)
             .contentLength(rendered.content().length.toLong)
             .set(HttpHeaderNames.ALLOW, allowed.mkString(", "))
+          // A 405 from a resource that answers QUERY tells the client what a QUERY body may be:
+          // `Allow: QUERY` alone does not. The value is the same one a successful response advertises.
+          routes.get(HttpMethod.QUERY.name)
+            .foreach(route => withAllow.set(QuerySemantics.AcceptQueryHeader, QuerySemantics.acceptQueryValue(route)))
           if rendered.contentType() != null then withAllow.contentType(rendered.contentType())
           AggregatedHttpResponse.of(withAllow.build(), rendered.content())
 
   /**
-   * The request's methods, asked of the router one method at a time.
+   * The resource's routes, asked of the router one method at a time.
    *
    * A `405` only exists because some route matched the **path**; re-asking the virtual host with
    * each method of the request's routing context therefore returns a service for exactly the
-   * methods this resource answers, including Armeria's `HEAD`-served-by-`GET` rule.
+   * methods this resource answers, including Armeria's `HEAD`-served-by-`GET` rule. The route, not
+   * just the method name, is kept: the QUERY route's `.consumes(...)` is what `Accept-Query` reports.
    */
-  private def allowedMethods(ctx: ServiceRequestContext, config: ServiceConfig): Seq[String] =
+  private def routesByMethod(ctx: ServiceRequestContext, config: ServiceConfig): Map[String, Route] =
     try
       val routingCtx = ctx.routingContext()
       val virtualHost = config.virtualHost()
-      HttpMethod.knownMethods().asScala
-        .filter(method => virtualHost.findServiceConfig(routingCtx.withMethod(method)).isPresent)
-        .map(_.name)
-        .toSeq
-        .sorted
+      HttpMethod.knownMethods().asScala.flatMap { method =>
+        val found = virtualHost.findServiceConfig(routingCtx.withMethod(method))
+        if found.isPresent then Some(method.name -> found.route()) else None
+      }.toMap
     catch
-      case _: Throwable => Nil
+      case _: Throwable => Map.empty
